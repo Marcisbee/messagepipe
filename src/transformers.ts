@@ -1,8 +1,15 @@
-import { preparations, memoizeFormat } from './prepared';
+import {
+  preparations,
+  memoizeFormat,
+  cacheKeyWeight,
+  cacheValueWeight,
+  createWeightedCache,
+  MAX_RETAINED_CACHE_WEIGHT,
+} from './prepared';
 
 // Bound retention when dynamic messages produce many distinct Intl options.
 function formatterCache<T>(create: (options: Record<string, any>) => T) {
-  const cache = new Map<string, T>();
+  const cache = createWeightedCache<string, T>(100);
   return (options: Record<string, any>): T => {
     const prototype = Object.getPrototypeOf(options);
     if (prototype !== Object.prototype && prototype !== null) {
@@ -21,14 +28,23 @@ function formatterCache<T>(create: (options: Record<string, any>) => T) {
       || (typeof value === 'number' && !Number.isFinite(value)))) {
       return create(options);
     }
+    let optionWeight = 0;
+    for (const [, value] of entries) {
+      const valueWeight = cacheValueWeight(value);
+      if (valueWeight === undefined) {
+        return create(options);
+      }
+      optionWeight += valueWeight;
+    }
     const key = JSON.stringify(entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+    const keyWeight = cacheKeyWeight(key);
+    if (keyWeight === undefined || keyWeight + optionWeight > MAX_RETAINED_CACHE_WEIGHT) {
+      return create(options);
+    }
     let formatter = cache.get(key);
     if (!formatter) {
       formatter = create(options);
-      if (cache.size >= 100) {
-        cache.delete(cache.keys().next().value!);
-      }
-      cache.set(key, formatter);
+      cache.set(key, formatter, keyWeight + optionWeight);
     }
     return formatter;
   };

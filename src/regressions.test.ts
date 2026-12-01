@@ -1,6 +1,7 @@
 import { test } from 'uvu';
 import assert from 'uvu/assert';
 import { MessagePipe, defaultTransformers, intlTransformers } from './index';
+import { MAX_CACHEABLE_STRING_LENGTH, memoizeFormat, prepareDynamic } from './prepared';
 
 for (const method of ['compile', 'compileRaw'] as const) {
   test(`${method} isolates transformers and accepts prototype-named messages`, () => {
@@ -117,6 +118,66 @@ test('prepared formatting preserves signed zero, mutable inputs and cache evicti
   assert.equal(date({ x: instant }), '01/01/1970');
   instant.setUTCDate(2);
   assert.equal(date({ x: instant }), '02/01/1970');
+});
+
+test('prepared caches bound retained string data without changing formatted output', () => {
+  const oversized = 'x'.repeat(MAX_CACHEABLE_STRING_LENGTH + 1);
+  let calls = 0;
+  const input = memoizeFormat(value => {
+    calls++;
+    return value;
+  });
+  assert.is(input(oversized), oversized);
+  assert.is(input(oversized), oversized);
+  assert.is(calls, 2);
+
+  calls = 0;
+  const output = memoizeFormat(() => {
+    calls++;
+    return oversized;
+  });
+  assert.is(output('small'), oversized);
+  assert.is(output('small'), oversized);
+  assert.is(calls, 2);
+
+  calls = 0;
+  const weighted = memoizeFormat(value => {
+    calls++;
+    return value.slice(0, 1);
+  });
+  const anchor = 'anchor';
+  weighted(anchor);
+  const largeValues = Array.from({ length: 10 }, (_, index) =>
+    String(index).padEnd(MAX_CACHEABLE_STRING_LENGTH, 'x'));
+  for (const value of largeValues) {
+    weighted(value);
+    weighted(anchor);
+  }
+  const beforeEvictedLookup = calls;
+  assert.is(weighted(largeValues[0]), '0');
+  assert.is(calls, beforeEvictedLookup + 1);
+});
+
+test('dynamic preparation bypasses variants exceeding retained string limits', () => {
+  const oversized = 'x'.repeat(MAX_CACHEABLE_STRING_LENGTH + 1);
+  let preparations = 0;
+  const dynamic = prepareDynamic(options => {
+    preparations++;
+    const choice = options.choice;
+    return value => choice + value;
+  }, ['choice']);
+  assert.is(dynamic({ choice: oversized })!('!'), oversized + '!');
+  assert.is(dynamic({ choice: oversized })!('!'), oversized + '!');
+  assert.is(preparations, 2);
+
+  const choices = Array.from({ length: 10 }, (_, index) =>
+    String(index).padEnd(MAX_CACHEABLE_STRING_LENGTH, 'x'));
+  for (const choice of choices) {
+    assert.is(dynamic({ choice })!('!'), choice + '!');
+  }
+  const beforeEvictedLookup = preparations;
+  assert.is(dynamic({ choice: choices[0] })!('!'), choices[0] + '!');
+  assert.is(preparations, beforeEvictedLookup + 1);
 });
 
 test('compiled built-ins remain replaceable and custom options stay fresh', () => {
