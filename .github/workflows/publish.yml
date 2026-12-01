@@ -15,40 +15,88 @@ permissions:
 
 jobs:
   test:
+    if: ${{ github.actor == github.repository_owner && github.triggering_actor == github.repository_owner }}
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+    outputs:
+      package-sha256: ${{ steps.package.outputs.sha256 }}
     runs-on: ubuntu-latest
     steps:
+      - name: Validate release tag
+        run: git check-ref-format "refs/tags/$RELEASE_TAG"
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - uses: actions/setup-node@v6
         with:
           node-version: 24
           package-manager-cache: false
+      - name: Verify checked out tag
+        run: test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
+      - name: Verify release version
+        run: node -e 'if (process.env.RELEASE_TAG !== "v" + require("./package.json").version) process.exit(1)'
       - run: npm ci
       - run: npm test
       - run: npm run lint
+      - run: npm run build
+      - run: npm run declarations
+      - run: npm run test:package
+      - name: Create package artifact
+        id: package
+        run: |
+          package_dir="$(mktemp -d "$RUNNER_TEMP/messagepipe-package.XXXXXX")"
+          npm pack --ignore-scripts --pack-destination "$package_dir"
+          shopt -s nullglob
+          packages=("$package_dir"/*.tgz)
+          if (( ${#packages[@]} != 1 )); then
+            echo "Expected exactly one package tarball" >&2
+            exit 1
+          fi
+          package_sha256="$(sha256sum "${packages[0]}" | cut -d ' ' -f 1)"
+          echo "directory=$package_dir" >> "$GITHUB_OUTPUT"
+          echo "sha256=$package_sha256" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-package
+          path: ${{ steps.package.outputs.directory }}/*.tgz
+          if-no-files-found: error
+          retention-days: 1
 
   publish-npm:
     needs: test
+    if: ${{ github.actor == github.repository_owner && github.triggering_actor == github.repository_owner }}
     permissions:
-      contents: read
       id-token: write
+    environment: npm
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ inputs.tag || github.ref }}
       - uses: actions/setup-node@v6
         with:
           node-version: 24
           package-manager-cache: false
           registry-url: https://registry.npmjs.org/
-      - run: npm ci
-      - run: npm run build
-      - run: npm run declarations
-      - run: npm run test:package
-      - name: Verify release version
+      - uses: actions/download-artifact@v5
+        with:
+          name: npm-package
+          path: package-artifact
+      - name: Select package artifact
+        id: package
+        run: |
+          shopt -s nullglob
+          packages=(package-artifact/*.tgz)
+          if (( ${#packages[@]} != 1 )); then
+            echo "Expected exactly one package tarball" >&2
+            exit 1
+          fi
+          echo "path=${packages[0]}" >> "$GITHUB_OUTPUT"
+      - name: Verify package artifact
         env:
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-        run: node -e 'if (process.env.RELEASE_TAG !== "v" + require("./package.json").version) process.exit(1)'
-      - run: npm publish
+          EXPECTED_SHA256: ${{ needs.test.outputs.package-sha256 }}
+          PACKAGE_PATH: ${{ steps.package.outputs.path }}
+        run: |
+          package_sha256="$(sha256sum "$PACKAGE_PATH" | cut -d ' ' -f 1)"
+          test "$package_sha256" = "$EXPECTED_SHA256"
+      - name: Publish package
+        env:
+          PACKAGE_PATH: ${{ steps.package.outputs.path }}
+        run: npm publish --ignore-scripts "$PACKAGE_PATH"
