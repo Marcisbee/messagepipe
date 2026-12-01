@@ -249,9 +249,13 @@ Object-valued options use the generic path to preserve mutable coercion behavior
 Each prepared number/date/time/plural variant retains at most 100 scalar results
 (up to 1,600 for a dynamic pipe). After 100 consecutive misses, that variant's
 result cache is cleared and bypassed for its lifetime. Mutable inputs, omitted
-values, and negative zero bypass result caching. Custom transformers keep their
-normal per-call behavior. Already-compiled messages observe replacement functions
-and resolve the transformer before evaluating its arguments.
+values, and negative zero bypass result caching. Cacheable strings are limited to
+4,096 UTF-16 code units, and each result, dynamic-option, and Intl-option cache
+has a 64 KiB retained-data budget that charges keys, outputs, and primitive option
+values. Values over either limit are formatted normally without being retained.
+Custom transformers keep their normal per-call behavior. Already-compiled messages
+observe replacement functions and resolve the transformer before evaluating its
+arguments.
 
 Compiled messages are cached within each MessagePipe instance, so transformer
 sets and locales stay independent. Set `disableCache: true` to bypass message
