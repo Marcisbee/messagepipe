@@ -29,6 +29,7 @@ jobs:
       - run: npm run lint
 
   publish-npm:
+    if: github.event_name == 'release'
     needs: test
     permissions:
       contents: read
